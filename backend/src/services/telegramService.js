@@ -102,6 +102,9 @@ const getMe = () => callApi('getMe', {});
 /*  Plantillas de mensajes                                             */
 /* ------------------------------------------------------------------ */
 
+const COMPLETION_HINT =
+  'Cuando termines, abre <a href="https://rtnotebot.rtdev.uk/">RTNote</a> y toca <b>Marcar como completada</b> para detener los avisos.';
+
 const buildReminderMessage = (reminder, now = new Date()) => {
   const scheduledAt = new Date(reminder.scheduled_at);
   const lines = [
@@ -121,9 +124,17 @@ const buildReminderMessage = (reminder, now = new Date()) => {
     lines.push('', `⏱️ <i>Enviado con ${Math.round(lateMs / 60000)} min de retraso.</i>`);
   }
 
-  lines.push('', '— <i>RTNote</i>');
+  lines.push('', COMPLETION_HINT, '', '— <i>RTNote</i>');
   return lines.join('\n');
 };
+
+const buildFollowupMessage = (reminder) => [
+  `🔁 <b>Sigue pendiente: ${escapeHtml(reminder.title)}</b>`,
+  '',
+  `📅 ${formatDisplay(new Date(reminder.scheduled_at))} <i>(${escapeHtml(TZ_LABEL)})</i>`,
+  '',
+  COMPLETION_HINT
+].join('\n');
 
 const buildPreReminderMessage = (reminder, minutes) => {
   const scheduledAt = new Date(reminder.scheduled_at);
@@ -139,7 +150,7 @@ const buildPreReminderMessage = (reminder, minutes) => {
     lines.push(`📝 ${escapeHtml(desc)}`);
   }
 
-  lines.push('', '— <i>RTNote</i>');
+  lines.push('', COMPLETION_HINT, '', '— <i>RTNote</i>');
   return lines.join('\n');
 };
 
@@ -164,6 +175,7 @@ module.exports = {
   getMe,
   escapeHtml,
   buildReminderMessage,
+  buildFollowupMessage,
   buildPreReminderMessage,
   buildPreReminder30Message,
   buildPreReminder15Message,

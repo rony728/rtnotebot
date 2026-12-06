@@ -5,14 +5,14 @@ const { HttpError, asyncHandler } = require('../utils/http');
 const { readBoolean } = require('../utils/validation');
 const { TZ, parseDateInput, formatDisplay, toLocalISO } = require('../utils/time');
 
-const STATUSES = ['pending', 'sent', 'cancelled', 'failed'];
+const STATUSES = ['pending', 'sent', 'completed', 'cancelled', 'failed'];
 const TITLE_MAX = 150;
 const DESCRIPTION_MAX = 2000;
 const MAX_FUTURE_MS = 5 * 365 * 24 * 60 * 60 * 1000; // 5 años
 const MAX_PENDING_PER_USER = 1000;
 
 const COLUMNS = `id, title, description, scheduled_at, status, attempts, last_error,
-                 sent_at, notify_30m_before, notify_15m_before, sent_30m_at, sent_15m_at,
+                 sent_at, next_followup_at, completed_at, notify_30m_before, notify_15m_before, sent_30m_at, sent_15m_at,
                  created_at, updated_at`;
 
 /* ------------------------------------------------------------------ */
@@ -32,6 +32,10 @@ const serialize = (r) => ({
   last_error: r.last_error,
   sent_at: r.sent_at ? r.sent_at.toISOString() : null,
   sent_at_display: r.sent_at ? formatDisplay(r.sent_at) : null,
+  next_followup_at: r.next_followup_at ? r.next_followup_at.toISOString() : null,
+  next_followup_at_display: r.next_followup_at ? formatDisplay(r.next_followup_at) : null,
+  completed_at: r.completed_at ? r.completed_at.toISOString() : null,
+  completed_at_display: r.completed_at ? formatDisplay(r.completed_at) : null,
   notify_30m_before: Boolean(r.notify_30m_before),
   notify_15m_before: Boolean(r.notify_15m_before),
   sent_30m_at: r.sent_30m_at ? r.sent_30m_at.toISOString() : null,
@@ -118,7 +122,7 @@ const list = asyncHandler(async (req, res) => {
 
   if (view !== undefined) {
     if (view === 'upcoming') statuses = ['pending'];
-    else if (view === 'history') statuses = ['sent', 'cancelled', 'failed'];
+    else if (view === 'history') statuses = ['sent', 'completed', 'cancelled', 'failed'];
     else throw new HttpError(400, 'view debe ser "upcoming" o "history"');
   }
 
@@ -263,7 +267,7 @@ const update = asyncHandler(async (req, res) => {
     newScheduledAt = validateScheduledAt(body.scheduled_at, errors);
     add('scheduled_at', newScheduledAt);
     // Reprogramar reinicia el ciclo de reintentos
-    sets.push('attempts = 0', 'last_error = NULL', 'locked_until = NULL');
+    sets.push('attempts = 0', 'last_error = NULL', 'locked_until = NULL', 'sent_at = NULL', 'next_followup_at = NULL');
   }
 
   const effectiveScheduledAt = newScheduledAt || new Date(current.scheduled_at);
@@ -348,7 +352,7 @@ const remove = asyncHandler(async (req, res) => {
   }
 
   const { rows } = await db.query(
-    `UPDATE reminders SET status = 'cancelled', locked_until = NULL
+    `UPDATE reminders SET status = 'cancelled', locked_until = NULL, next_followup_at = NULL
       WHERE id = $1 AND user_id = $2 AND status = 'pending'
       RETURNING ${COLUMNS}`,
     [id, req.user.id]
@@ -366,4 +370,22 @@ const remove = asyncHandler(async (req, res) => {
   return res.json({ message: 'Recordatorio cancelado', reminder: serialize(rows[0]) });
 });
 
-module.exports = { list, getOne, create, update, remove };
+/** PUT /api/reminders/:id/complete: solo el dueño y solo por acción manual. */
+const complete = asyncHandler(async (req, res) => {
+  const id = parseId(req.params.id);
+  const { rows } = await db.query(
+    `UPDATE reminders
+        SET status = 'completed', completed_at = COALESCE(completed_at, NOW()),
+            next_followup_at = NULL, locked_until = NULL, last_error = NULL
+      WHERE id = $1 AND user_id = $2
+        AND status IN ('pending', 'sent', 'failed', 'completed')
+      RETURNING ${COLUMNS}`,
+    [id, req.user.id]
+  );
+  if (!rows[0]) {
+    await assertExistsOrConflict(id, req.user.id, () => 'No se puede completar un recordatorio cancelado');
+  }
+  res.json({ reminder: serialize(rows[0]) });
+});
+
+module.exports = { list, getOne, create, update, remove, complete };

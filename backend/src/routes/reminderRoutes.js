@@ -13,6 +13,7 @@ router.get('/', reminders.list);
 router.get('/:id', reminders.getOne);
 router.post('/', reminders.create);
 router.put('/:id', reminders.update);
+router.put('/:id/complete', reminders.complete);
 router.delete('/:id', reminders.remove);
 
 module.exports = router;

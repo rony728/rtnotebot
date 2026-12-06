@@ -614,8 +614,8 @@ class RTNoteApp {
       listContainer.innerHTML = `
         <div class="state-empty">
           <div class="empty-icon">${isUpcoming ? '🔔' : '📜'}</div>
-          <h3>${isUpcoming ? 'No tienes recordatorios próximos' : 'Historial vacío'}</h3>
-          <p>${isUpcoming ? 'Crea uno usando el formulario superior.' : 'Los recordatorios enviados o cancelados aparecerán aquí.'}</p>
+          <h3>${isUpcoming ? 'No tienes recordatorios pendientes' : 'Historial vacío'}</h3>
+          <p>${isUpcoming ? 'Crea uno usando el formulario superior.' : 'Los recordatorios completados, cancelados o de envíos anteriores aparecerán aquí.'}</p>
         </div>
       `;
       return;
@@ -634,6 +634,21 @@ class RTNoteApp {
       });
     });
 
+    listContainer.querySelectorAll('.btn-complete-reminder').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        this.setButtonLoading(btn, true);
+        try {
+          await window.api.completeReminder(Number(btn.dataset.id));
+          window.toast.show('Completada. No se enviarán más avisos.', 'success');
+          await this.loadReminders();
+        } catch (err) {
+          window.toast.show(err.message, 'error');
+        } finally {
+          this.setButtonLoading(btn, false);
+        }
+      });
+    });
+
     listContainer.querySelectorAll('.btn-delete-reminder').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = Number(btn.dataset.id);
@@ -647,7 +662,12 @@ class RTNoteApp {
     let statusClass = 'status-pending';
     let statusLabel = 'Pendiente';
 
-    if (r.status === 'sent') {
+    if (r.status === 'completed') {
+      statusClass = 'status-sent';
+      statusLabel = 'Completada';
+    } else if (r.status === 'pending' && r.next_followup_at) {
+      statusLabel = 'Pendiente · avisos activos';
+    } else if (r.status === 'sent') {
       statusClass = 'status-sent';
       statusLabel = 'Enviado';
     } else if (r.status === 'failed') {
@@ -659,6 +679,8 @@ class RTNoteApp {
     }
 
     const isPending = r.status === 'pending';
+
+    const canComplete = ['pending', 'sent', 'failed'].includes(r.status);
 
     let preBadges = '';
     if (r.notify_30m_before) {
@@ -685,18 +707,22 @@ class RTNoteApp {
         ${r.description ? `<p class="reminder-desc">${this.escape(r.description)}</p>` : ''}
 
         ${
-          r.status === 'failed' && r.last_error
+          r.last_error && (r.status === 'failed' || isPending)
             ? `<div class="reminder-error">⚠️ Motivo: ${this.escape(r.last_error)}</div>`
             : ''
         }
 
         ${
           r.sent_at_display
-            ? `<div class="reminder-meta">Enviado: ${r.sent_at_display}</div>`
+            ? `<div class="reminder-meta">Aviso principal enviado: ${r.sent_at_display}</div>`
             : ''
         }
 
+        ${r.completed_at_display ? `<div class="reminder-meta">Completada: ${r.completed_at_display}</div>` : ''}
+        ${isPending && r.next_followup_at_display && !r.last_error ? `<div class="reminder-meta">Próximo seguimiento: ${r.next_followup_at_display}</div>` : ''}
+
         <div class="reminder-actions">
+          ${canComplete ? `<button class="btn btn-sm btn-primary btn-complete-reminder" data-id="${r.id}">✓ Marcar como completada</button>` : ''}
           ${
             isPending
               ? `

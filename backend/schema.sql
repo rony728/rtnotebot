@@ -59,7 +59,7 @@ CREATE TABLE IF NOT EXISTS reminders (
     created_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
     updated_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
     CONSTRAINT reminders_status_chk
-        CHECK (status IN ('pending', 'sent', 'cancelled', 'failed')),
+        CHECK (status IN ('pending', 'sent', 'completed', 'cancelled', 'failed')),
     CONSTRAINT reminders_title_not_blank_chk
         CHECK (LENGTH(TRIM(title)) > 0)
 );
@@ -81,6 +81,14 @@ ALTER TABLE reminders ADD COLUMN IF NOT EXISTS notify_15m_before BOOLEAN NOT NUL
 ALTER TABLE reminders ADD COLUMN IF NOT EXISTS sent_30m_at TIMESTAMPTZ NULL;
 ALTER TABLE reminders ADD COLUMN IF NOT EXISTS sent_15m_at TIMESTAMPTZ NULL;
 
+ALTER TABLE reminders ADD COLUMN IF NOT EXISTS next_followup_at TIMESTAMPTZ;
+ALTER TABLE reminders ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ;
+ALTER TABLE reminders DROP CONSTRAINT IF EXISTS reminders_status_chk;
+ALTER TABLE reminders ADD CONSTRAINT reminders_status_chk
+    CHECK (status IN ('pending', 'sent', 'completed', 'cancelled', 'failed'));
+CREATE INDEX IF NOT EXISTS reminders_pending_followup_idx
+    ON reminders (next_followup_at)
+    WHERE status = 'pending' AND next_followup_at IS NOT NULL;
 -- Índice parcial: el scheduler solo busca recordatorios pendientes
 -- cuya fecha ya venció -> índice pequeño y muy rápido.
 CREATE INDEX IF NOT EXISTS reminders_pending_scheduled_idx

@@ -240,6 +240,10 @@ class ApiClient {
     });
   }
 
+  async completeReminder(id) {
+    return await this.request(`/reminders/${id}/complete`, { method: 'PUT' });
+  }
+
   async deleteReminder(id, permanent = false) {
     const query = permanent ? '?permanent=true' : '';
     return await this.request(`/reminders/${id}${query}`, {

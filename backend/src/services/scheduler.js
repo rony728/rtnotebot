@@ -34,19 +34,22 @@ const CLAIM_SQL = `
     SELECT r.id
       FROM reminders r
      WHERE r.status = 'pending'
-       AND r.scheduled_at <= NOW()
+       AND (
+         (r.sent_at IS NULL AND r.scheduled_at <= NOW()) OR
+         (r.sent_at IS NOT NULL AND r.next_followup_at <= NOW())
+       )
        AND (r.locked_until IS NULL OR r.locked_until <= NOW())
-     ORDER BY r.scheduled_at
+     ORDER BY CASE WHEN r.sent_at IS NULL THEN r.scheduled_at ELSE r.next_followup_at END
      LIMIT $1
      FOR UPDATE SKIP LOCKED
   )
   UPDATE reminders r
      SET locked_until = NOW() + make_interval(secs => $2),
-         attempts     = r.attempts + 1
+         attempts     = LEAST(r.attempts + 1, 32767)
     FROM due, users u
    WHERE r.id = due.id
      AND u.id = r.user_id
-  RETURNING r.id, r.title, r.description, r.scheduled_at, r.attempts, u.telegram_chat_id`;
+  RETURNING r.id, r.title, r.description, r.scheduled_at, r.attempts, r.sent_at, r.next_followup_at, r.locked_until::text AS claim_until, u.telegram_chat_id`;
 
 const CLAIM_30M_SQL = `
   WITH due_30m AS (
@@ -67,7 +70,7 @@ const CLAIM_30M_SQL = `
     FROM due_30m, users u
    WHERE r.id = due_30m.id
      AND u.id = r.user_id
-  RETURNING r.id, r.title, r.description, r.scheduled_at, r.attempts, u.telegram_chat_id`;
+  RETURNING r.id, r.title, r.description, r.scheduled_at, r.attempts, r.sent_at, r.next_followup_at, r.locked_until::text AS claim_until, u.telegram_chat_id`;
 
 const CLAIM_15M_SQL = `
   WITH due_15m AS (
@@ -88,7 +91,7 @@ const CLAIM_15M_SQL = `
     FROM due_15m, users u
    WHERE r.id = due_15m.id
      AND u.id = r.user_id
-  RETURNING r.id, r.title, r.description, r.scheduled_at, r.attempts, u.telegram_chat_id`;
+  RETURNING r.id, r.title, r.description, r.scheduled_at, r.attempts, r.sent_at, r.next_followup_at, r.locked_until::text AS claim_until, u.telegram_chat_id`;
 
 /** Reclama atómicamente hasta `limit` recordatorios vencidos (lease de leaseSeconds). */
 const claimDue = async (limit = batchSize) => {
@@ -114,60 +117,92 @@ const backoffSeconds = (attempts, retryAfter) => {
 
 const truncate = (text) => String(text).slice(0, MAX_ERROR_LENGTH);
 
-const markSent = (id) =>
-  db.query(
+// Avanza a la próxima hora del ciclo original, sin reenviar horas perdidas.
+const NEXT_SLOT_SQL = `CASE
+  WHEN next_followup_at IS NULL THEN clock_timestamp() + INTERVAL '1 hour'
+  WHEN next_followup_at > clock_timestamp() THEN next_followup_at
+  ELSE next_followup_at + (FLOOR(EXTRACT(EPOCH FROM
+       (clock_timestamp() - next_followup_at)) / 3600) + 1) * INTERVAL '1 hour'
+END`;
+
+const markSent = (client, id) =>
+  client.query(
     `UPDATE reminders
-        SET status = 'sent', sent_at = NOW(), locked_until = NULL, last_error = NULL
-      WHERE id = $1 AND status = 'pending'`,
+        SET sent_at = COALESCE(sent_at, clock_timestamp()),
+            next_followup_at = ${NEXT_SLOT_SQL}, attempts = 0,
+            locked_until = NULL, last_error = NULL
+      WHERE id = $1`,
     [id]
   );
 
-const mark30mSent = (id) =>
-  db.query(
+const markPreSent = (client, id, minutes) => {
+  const col = minutes === 30 ? 'sent_30m_at' : 'sent_15m_at';
+  return client.query(
     `UPDATE reminders
-        SET sent_30m_at = NOW(), locked_until = NULL, last_error = NULL
-      WHERE id = $1 AND status = 'pending'`,
+        SET ${col} = clock_timestamp(),
+            next_followup_at = COALESCE(next_followup_at, clock_timestamp() + INTERVAL '1 hour'),
+            locked_until = NULL, last_error = NULL
+      WHERE id = $1`,
     [id]
   );
+};
 
-const mark15mSent = (id) =>
-  db.query(
-    `UPDATE reminders
-        SET sent_15m_at = NOW(), locked_until = NULL, last_error = NULL
-      WHERE id = $1 AND status = 'pending'`,
-    [id]
-  );
-
-const markFailed = (id, message) =>
-  db.query(
+const markFailed = (client, id, message) =>
+  client.query(
     `UPDATE reminders
         SET status = 'failed', last_error = $2, locked_until = NULL
-      WHERE id = $1 AND status = 'pending'`,
+      WHERE id = $1`,
     [id, truncate(message)]
   );
 
-const markPreReminderFailed = (id, minutes, message) => {
+const markPreReminderFailed = (client, id, minutes, message) => {
   const col = minutes === 30 ? 'sent_30m_at' : 'sent_15m_at';
-  return db.query(
+  return client.query(
     `UPDATE reminders
-        SET ${col} = NOW(), locked_until = NULL, last_error = $2
-      WHERE id = $1 AND status = 'pending'`,
+        SET ${col} = clock_timestamp(), locked_until = NULL, last_error = $2
+      WHERE id = $1`,
     [id, truncate(message)]
   );
 };
 
-const scheduleRetry = (id, message, delaySeconds) =>
-  db.query(
+const scheduleRetry = (client, id, message, delaySeconds) =>
+  client.query(
     `UPDATE reminders
-        SET last_error = $2, locked_until = NOW() + make_interval(secs => $3)
-      WHERE id = $1 AND status = 'pending'`,
+        SET last_error = $2, locked_until = clock_timestamp() + make_interval(secs => $3)
+      WHERE id = $1`,
     [id, truncate(message), delaySeconds]
   );
 
+// Mientras un envío está en curso, completar espera su resultado. Una vez que
+// la app confirma la acción, ningún worker puede mandar otro aviso de esta fila.
+const withClaim = async (reminder, worker) => {
+  const client = await db.getClient();
+  try {
+    await client.query('BEGIN');
+    const { rows } = await client.query(
+      `SELECT r.id, r.title, r.description, r.scheduled_at, r.sent_at, r.next_followup_at,
+              r.attempts, u.telegram_chat_id
+         FROM reminders r JOIN users u ON u.id = r.user_id
+        WHERE r.id = $1 AND r.status = 'pending'
+          AND r.locked_until = $2::timestamptz AND r.locked_until > clock_timestamp()
+        FOR UPDATE OF r`,
+      [reminder.id, reminder.claim_until]
+    );
+    const result = rows.length ? await worker(client, rows[0]) : 'skipped';
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+};
+
 /** Procesa un pre-aviso de 30m o 15m. */
-const processPreReminder = async (reminder, minutes) => {
+const processPreReminder = (claim, minutes) => withClaim(claim, async (client, reminder) => {
   if (!reminder.telegram_chat_id) {
-    await markPreReminderFailed(reminder.id, minutes, 'El usuario no tiene un chat de Telegram vinculado');
+    await markPreReminderFailed(client, reminder.id, minutes, 'El usuario no tiene un chat de Telegram vinculado');
     return 'failed';
   }
 
@@ -177,8 +212,7 @@ const processPreReminder = async (reminder, minutes) => {
         ? telegram.buildPreReminder30Message(reminder)
         : telegram.buildPreReminder15Message(reminder);
     await telegram.sendMessage(reminder.telegram_chat_id, text);
-    if (minutes === 30) await mark30mSent(reminder.id);
-    else await mark15mSent(reminder.id);
+    await markPreSent(client, reminder.id, minutes);
     return 'sent';
   } catch (err) {
     const message = err.message || String(err);
@@ -186,47 +220,52 @@ const processPreReminder = async (reminder, minutes) => {
 
     if (retryable) {
       const delay = 30; // Reintento corto antes del evento
-      await scheduleRetry(reminder.id, message, delay);
+      await scheduleRetry(client, reminder.id, message, delay);
       logError(`#${reminder.id} pre-aviso ${minutes}m falló: ${message}. Reintento en ${delay}s`);
       return 'retry';
     }
 
-    await markPreReminderFailed(reminder.id, minutes, message);
+    await markPreReminderFailed(client, reminder.id, minutes, message);
     logError(`#${reminder.id} pre-aviso ${minutes}m falló permanentemente: ${message}`);
     return 'failed';
   }
-};
+});
 
 /** Procesa un recordatorio ya reclamado. Devuelve 'sent' | 'retry' | 'failed'. */
-const processOne = async (reminder) => {
-  if (!reminder.telegram_chat_id) {
-    await markFailed(reminder.id, 'El usuario no tiene un chat de Telegram vinculado');
-    return 'failed';
-  }
-
+const processOne = (claim) => withClaim(claim, async (client, reminder) => {
   try {
-    await telegram.sendMessage(reminder.telegram_chat_id, telegram.buildReminderMessage(reminder));
-    await markSent(reminder.id);
-    return 'sent';
+    if (!reminder.telegram_chat_id) {
+      throw new telegram.TelegramError('El usuario no tiene un chat de Telegram vinculado');
+    }
+    const message = reminder.sent_at
+      ? telegram.buildFollowupMessage(reminder)
+      : telegram.buildReminderMessage(reminder);
+    await telegram.sendMessage(reminder.telegram_chat_id, message);
   } catch (err) {
     const message = err.message || String(err);
     const retryable = err instanceof telegram.TelegramError ? err.retryable : true;
 
     if (retryable && reminder.attempts < maxAttempts) {
       const delay = backoffSeconds(reminder.attempts, err.retryAfter);
-      await scheduleRetry(reminder.id, message, delay);
-      logError(
-        `#${reminder.id} intento ${reminder.attempts}/${maxAttempts} falló: ${message}. ` +
-          `Reintento en ${delay}s`
-      );
+      await scheduleRetry(client, reminder.id, message, delay);
+      logError(`#${reminder.id} fallo de Telegram; reintento en ${delay}s: ${message}`);
       return 'retry';
     }
 
-    await markFailed(reminder.id, message);
-    logError(`#${reminder.id} marcado como failed tras ${reminder.attempts} intento(s): ${message}`);
+    if (reminder.next_followup_at) {
+      await scheduleRetry(client, reminder.id, message, 3600);
+      logError(`#${reminder.id} sigue pendiente; se reintentará en una hora: ${message}`);
+      return 'retry';
+    }
+
+    await markFailed(client, reminder.id, message);
+    logError(`#${reminder.id} no recibió su primer aviso: ${message}`);
     return 'failed';
   }
-};
+
+  await markSent(client, reminder.id);
+  return 'sent';
+});
 
 const runWithConcurrency = async (items, worker, limit) => {
   const results = [];
@@ -259,6 +298,7 @@ const processDueReminders = async () => {
     retry: 0,
     failed: 0,
     error: 0,
+    skipped: 0,
     pre30m_sent: 0,
     pre15m_sent: 0,
   };
@@ -274,6 +314,7 @@ const processDueReminders = async () => {
         if (res === 'sent') stats.pre30m_sent += 1;
         else if (res === 'retry') stats.retry += 1;
         else if (res === 'failed') stats.failed += 1;
+        else if (res === 'skipped') stats.skipped += 1;
         else stats.error += 1;
       }
 
@@ -290,6 +331,7 @@ const processDueReminders = async () => {
         if (res === 'sent') stats.pre15m_sent += 1;
         else if (res === 'retry') stats.retry += 1;
         else if (res === 'failed') stats.failed += 1;
+        else if (res === 'skipped') stats.skipped += 1;
         else stats.error += 1;
       }
 

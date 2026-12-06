@@ -165,6 +165,14 @@ Deberías ver:
 
 ---
 
+## Completar recordatorios y seguimiento por Telegram
+
+Un aviso no completa una tarea. En la PWA, pulsa **Marcar como completada** para detener los avisos y moverla al historial. La acción también está disponible antes de la hora programada.
+
+Después del primer aviso entregado (incluido un preaviso de 30 o 15 minutos), el bot avisa cada hora mientras la tarea siga pendiente. Los preavisos y el aviso de la hora programada conservan su horario. Si el servidor se desconecta, al volver no envía todos los avisos omitidos de golpe. Las tareas que ya figuraban como enviadas antes de la actualización no reanudan notificaciones.
+
+Para actualizar una base existente, aplica `backend/migrations/003_hourly_followups.sql` antes de publicar la nueva API; el esquema base ya incluye estos campos.
+
 ## 📱 Frontend PWA (GitHub Pages)
 
 El frontend vive en la carpeta `frontend/` y no requiere compilación. GitHub Pages lo publica en el dominio personalizado `https://rtnotebot.rtdev.uk` (declarado en `frontend/CNAME`). La API permanece en `https://api-rtnotebot.rtdev.uk`; ambos subdominios comparten el sitio `rtdev.uk` para que el navegador pueda enviar la cookie de sesión de forma segura.
