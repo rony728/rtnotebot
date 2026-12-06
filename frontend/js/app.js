@@ -819,7 +819,7 @@ class RTNoteApp {
     form.edit_recurring_monthly.checked = !historical && Boolean(reminder.recurring_monthly);
     document.getElementById('edit-recurrence-help').textContent = historical
       ? 'Si cambias la fecha, volverá a Pendientes. Puedes iniciar una nueva serie sin afectar otra ya programada.'
-      : 'Se conserva el día del mes. Si ese día no existe, se usa el último día.';
+      : 'Si eliges una fecha pasada en una tarea mensual, se usa la próxima fecha disponible para ese día y hora.';
     modal.classList.remove('hidden');
   }
 
@@ -842,7 +842,7 @@ class RTNoteApp {
     this.setButtonLoading(btn, true);
 
     try {
-      await window.api.updateReminder(id, {
+      const { reminder, rolled_forward } = await window.api.updateReminder(id, {
         title,
         description: description || null,
         scheduled_at,
@@ -851,7 +851,9 @@ class RTNoteApp {
         recurring_monthly,
       });
       const reopened = historical && dateChanged;
-      window.toast.show(reopened ? 'Reprogramada. Está en Pendientes.' : 'Recordatorio actualizado.', 'success');
+      window.toast.show(rolled_forward
+        ? `Sigue pendiente. Próximo aviso: ${reminder.scheduled_at_display}.`
+        : reopened ? 'Reprogramada. Está en Pendientes.' : 'Recordatorio actualizado.', 'success');
       document.getElementById('modal-edit-reminder').classList.add('hidden');
       if (reopened && this.activeTab !== 'upcoming') {
         document.getElementById('tab-reminders-upcoming').click();

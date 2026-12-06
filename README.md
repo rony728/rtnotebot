@@ -173,7 +173,7 @@ Después del primer aviso entregado (incluido un preaviso de 30 o 15 minutos), e
 
 Desde **Historial** puedes editar cualquier ficha. Al elegir una nueva fecha futura, la ficha vuelve a **Pendientes** y se reinicia su ciclo de avisos.
 
-Con **Repetir cada mes**, al completar la tarea su ocurrencia termina en Historial y se programa la próxima en Pendientes, a la misma hora de Honduras. Si el día elegido no existe (por ejemplo, el 30 de febrero), se usa el último día de ese mes y después se recupera el día original. Si completas tarde, se elige la siguiente fecha futura, sin generar avisos para meses omitidos. Reactivar una ficha histórica no cambia una ocurrencia ya programada de su serie.
+Con **Repetir cada mes**, al completar la tarea su ocurrencia termina en Historial y se programa la próxima en Pendientes, a la misma hora de Honduras. Si el día elegido no existe (por ejemplo, el 30 de febrero), se usa el último día de ese mes y después se recupera el día original. Si completas tarde, se elige la siguiente fecha futura, sin generar avisos para meses omitidos. Si editas una mensual pendiente y eliges una fecha pasada, se usa la próxima ocurrencia de ese día y hora, sin completar la tarea. Reactivar una ficha histórica no cambia una ocurrencia ya programada de su serie.
 
 Para actualizar una base existente, aplica en orden `backend/migrations/003_hourly_followups.sql` y `backend/migrations/004_monthly_recurrence.sql` antes de publicar la nueva API; el esquema base ya incluye estos campos.
 

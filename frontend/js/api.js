@@ -111,7 +111,7 @@ class ApiClient {
     }
 
     if (!response.ok) {
-      const msg = data.error || (data.details ? data.details.join(', ') : `Error HTTP ${response.status}`);
+      const msg = (Array.isArray(data.details) && data.details.length ? data.details.join(' • ') : data.error) || `Error HTTP ${response.status}`;
       const error = new Error(msg);
       error.status = response.status;
       error.details = data.details || null;

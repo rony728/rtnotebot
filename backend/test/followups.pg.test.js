@@ -171,6 +171,35 @@ test('ciclo horario, completar por la API y aislamiento de usuarios', {
     const old = await change(december, { scheduled_at: `${year}-12-29T19:30` });
     assert.equal((await old.json()).reminder.recurring_monthly, false);
     assert.equal((await row(mar)).status, 'pending');
+
+    // Un cambio de día dentro del mes mostrado de una mensual vencida no exige
+    // ir al mes actual en el selector ni darla por completada.
+    const { parseDateInput, toLocalISO } = require('../src/utils/time');
+    const now = new Date();
+    const [y, m] = toLocalISO(now).slice(0, 7).split('-').map(Number);
+    const previousMonth = new Date(Date.UTC(y, m - 2, 1)).toISOString().slice(0, 7);
+    const thisMonth = new Date(Date.UTC(y, m - 1, 1)).toISOString().slice(0, 7);
+    const followingMonth = new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 7);
+    await db.query(
+      `UPDATE reminders SET scheduled_at=$2, monthly_day=13, sent_at=NOW()-INTERVAL '1 day',
+          next_followup_at=NOW()+INTERVAL '1 hour', attempts=2 WHERE id=$1`,
+      [mar.id, parseDateInput(`${previousMonth}-13T19:34`)]
+    );
+    const sameSeries = (await row(mar)).monthly_series_id;
+    assert.equal((await change(mar, { scheduled_at: `${previousMonth}-30T19:34`, recurring_monthly: false })).status, 400);
+    const corrected = await change(mar, { scheduled_at: `${previousMonth}-14T19:34`, recurring_monthly: true });
+    assert.equal(corrected.status, 200);
+    const shifted = await corrected.json();
+    const expected = parseDateInput(`${thisMonth}-14T19:34`) > now ? thisMonth : followingMonth;
+    assert.equal(shifted.rolled_forward, true);
+    assert.equal(shifted.reminder.id, mar.id);
+    assert.equal(shifted.reminder.status, 'pending');
+    assert.equal(shifted.reminder.monthly_day, 14);
+    assert.equal(shifted.reminder.scheduled_at_local, `${expected}-14T19:34:00-06:00`);
+    assert.equal(shifted.reminder.completed_at, null);
+    assert.equal(shifted.reminder.sent_at, null);
+    assert.equal(shifted.reminder.next_followup_at, null);
+    assert.equal((await row(mar)).monthly_series_id, sameSeries);
     assert.equal((await scheduler.processDueReminders()).sent, 0);
     assert.equal(messages.length, 5);
   } finally {

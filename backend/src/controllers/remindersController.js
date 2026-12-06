@@ -78,7 +78,7 @@ const validateDescription = (value, errors) => {
   return desc || null;
 };
 
-const validateScheduledAt = (value, errors) => {
+const validateScheduledAt = (value, errors, { allowPast = false, now = Date.now() } = {}) => {
   if (value === undefined || value === null || value === '') {
     errors.push('scheduled_at es obligatorio');
     return undefined;
@@ -91,8 +91,7 @@ const validateScheduledAt = (value, errors) => {
     );
     return undefined;
   }
-  const now = Date.now();
-  if (date.getTime() <= now) errors.push('scheduled_at debe ser una fecha/hora futura');
+  if (!allowPast && date.getTime() <= now) errors.push('Elige una fecha y hora futuras (hora de Honduras).');
   if (date.getTime() - now > MAX_FUTURE_MS) errors.push('scheduled_at no puede superar 5 años');
   return date;
 };
@@ -251,7 +250,7 @@ const withTransaction = async (work) => {
 const update = asyncHandler(async (req, res) => {
   const id = parseId(req.params.id);
   const body = req.body || {};
-  const row = await withTransaction(async (client) => {
+  const result = await withTransaction(async (client) => {
     const { rows: [current] } = await client.query(
       `SELECT ${COLUMNS} FROM reminders WHERE id = $1 AND user_id = $2 FOR UPDATE`,
       [id, req.user.id]
@@ -259,8 +258,15 @@ const update = asyncHandler(async (req, res) => {
     if (!current) throw new HttpError(404, 'Recordatorio no encontrado');
     const errors = [];
     const reopening = current.status !== 'pending' && body.scheduled_at !== undefined;
-    const scheduled = body.scheduled_at === undefined
-      ? current.scheduled_at : validateScheduledAt(body.scheduled_at, errors);
+    const now = new Date();
+    const recurring = body.recurring_monthly === undefined ? !reopening && current.monthly_day !== null
+      : readBoolean(body.recurring_monthly, 'recurring_monthly', errors);
+    // Al editar una mensual activa, una fecha anterior sirve para elegir el
+    // día y la hora de la serie, no para intentar enviar al pasado.
+    const canRoll = current.status === 'pending' && current.monthly_day !== null && recurring;
+    const requested = body.scheduled_at === undefined
+      ? current.scheduled_at
+      : validateScheduledAt(body.scheduled_at, errors, { allowPast: canRoll, now: now.getTime() });
     const title = body.title === undefined ? current.title : validateTitle(body.title, errors);
     const description = body.description === undefined
       ? current.description : validateDescription(body.description, errors);
@@ -268,8 +274,6 @@ const update = asyncHandler(async (req, res) => {
       : readBoolean(body.notify_30m_before, 'notify_30m_before', errors);
     const notify15 = body.notify_15m_before === undefined ? current.notify_15m_before
       : readBoolean(body.notify_15m_before, 'notify_15m_before', errors);
-    const recurring = body.recurring_monthly === undefined ? !reopening && current.monthly_day !== null
-      : readBoolean(body.recurring_monthly, 'recurring_monthly', errors);
     if (errors.length) throw new HttpError(400, 'Datos inválidos', errors);
     if (!['title', 'description', 'scheduled_at', 'notify_30m_before', 'notify_15m_before', 'recurring_monthly']
       .some((key) => body[key] !== undefined)) {
@@ -285,14 +289,15 @@ const update = asyncHandler(async (req, res) => {
       );
       if (total >= MAX_PENDING_PER_USER) throw new HttpError(429, 'Límite de recordatorios pendientes alcanzado');
     }
-    const rescheduled = reopening || scheduled.getTime() !== current.scheduled_at.getTime();
-    const sameCalendarDate = toLocalISO(scheduled).slice(0, 10) === toLocalISO(current.scheduled_at).slice(0, 10);
+    const sameCalendarDate = toLocalISO(requested).slice(0, 10) === toLocalISO(current.scheduled_at).slice(0, 10);
     const monthDay = recurring
-      ? (!reopening && current.monthly_day && sameCalendarDate ? current.monthly_day : getZonedParts(scheduled).day)
+      ? (!reopening && current.monthly_day && sameCalendarDate ? current.monthly_day : getZonedParts(requested).day)
       : null;
+    const rolledForward = canRoll && body.scheduled_at !== undefined && requested <= now;
+    const scheduled = rolledForward ? nextMonthlyAt(requested, monthDay, now) : requested;
+    const rescheduled = reopening || rolledForward || scheduled.getTime() !== current.scheduled_at.getTime();
     // Reutilizar una tarea histórica no modifica el próximo mes de una serie existente.
     const seriesId = recurring ? ((!reopening && current.monthly_series_id) || randomUUID()) : null;
-    const now = new Date();
     const diff = scheduled - now;
     const preAt = (wasEnabled, enabled, sentAt, minutes) =>
       !rescheduled && wasEnabled === enabled ? sentAt : (enabled && diff < minutes * 60000 ? now : null);
@@ -314,9 +319,9 @@ const update = asyncHandler(async (req, res) => {
         preAt(current.notify_15m_before, notify15, current.sent_15m_at, 15),
         monthDay, seriesId, reopening, rescheduled]
     );
-    return updated.rows[0];
+    return { reminder: serialize(updated.rows[0]), rolled_forward: rolledForward };
   });
-  res.json({ reminder: serialize(row) });
+  res.json(result);
 });
 
 /**
