@@ -178,6 +178,14 @@
             >
           </div>
 
+          <div class="form-group">
+            <label class="pill-checkbox">
+              <input type="checkbox" id="create-recurring-monthly" name="recurring_monthly" aria-describedby="create-recurrence-help">
+              <span class="pill-badge">🔁 Repetir cada mes</span>
+            </label>
+            <p id="create-recurrence-help" class="settings-desc">Al completar la tarea, se programa el siguiente mes a la misma hora.</p>
+          </div>
+
           <!-- Controles de Pre-Aviso (30m y 15m) -->
           <div class="form-group">
             <label class="form-label">Pre-Avisos automáticos</label>
@@ -305,6 +313,14 @@
         <div class="form-group">
           <label class="form-label" for="edit-datetime-input">Fecha y Hora * <small style="color: #38bdf8;">(Honduras UTC-6)</small></label>
           <input type="datetime-local" id="edit-datetime-input" name="edit_scheduled_at" class="form-control" required>
+        </div>
+
+        <div class="form-group">
+          <label class="pill-checkbox">
+            <input type="checkbox" id="edit-recurring-monthly" name="edit_recurring_monthly" aria-describedby="edit-recurrence-help">
+            <span class="pill-badge">🔁 Repetir cada mes</span>
+          </label>
+          <p id="edit-recurrence-help" class="settings-desc"></p>
         </div>
 
         <!-- Controles de Pre-Aviso (30m y 15m) en Edición -->
@@ -522,9 +538,9 @@
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <!-- Scripts Modularizados (Orden crítico: api -> auth -> app) -->
-  <script src="./js/api.js?v=1.3.0"></script>
-  <script src="./js/auth.js?v=1.3.0"></script>
-  <script src="./js/app.js?v=1.3.0"></script>
+  <script src="./js/api.js?v=1.4.0"></script>
+  <script src="./js/auth.js?v=1.4.0"></script>
+  <script src="./js/app.js?v=1.4.0"></script>
 
 </body>
 </html>

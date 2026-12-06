@@ -638,8 +638,10 @@ class RTNoteApp {
       btn.addEventListener('click', async () => {
         this.setButtonLoading(btn, true);
         try {
-          await window.api.completeReminder(Number(btn.dataset.id));
-          window.toast.show('Completada. No se enviarán más avisos.', 'success');
+          const { next_reminder } = await window.api.completeReminder(Number(btn.dataset.id));
+          window.toast.show(next_reminder
+            ? `Completada. Próximo mes: ${next_reminder.scheduled_at_display}.`
+            : 'Completada. Se detuvieron los avisos de esta tarea.', 'success');
           await this.loadReminders();
         } catch (err) {
           window.toast.show(err.message, 'error');
@@ -697,6 +699,7 @@ class RTNoteApp {
         <div class="reminder-card-header">
           <div class="badges-wrapper">
             <span class="badge ${statusClass}">${statusLabel}</span>
+            ${r.recurring_monthly ? `<span class="badge badge-pre-notify">🔁 Mensual · día ${r.monthly_day}</span>` : ''}
             ${preBadges}
           </div>
           <span class="reminder-date">📅 ${r.scheduled_at_display || r.scheduled_at}</span>
@@ -722,13 +725,13 @@ class RTNoteApp {
         ${isPending && r.next_followup_at_display && !r.last_error ? `<div class="reminder-meta">Próximo seguimiento: ${r.next_followup_at_display}</div>` : ''}
 
         <div class="reminder-actions">
+          <button class="btn btn-sm btn-secondary btn-edit-reminder" data-id="${r.id}">
+            ✏️ ${isPending ? 'Editar' : 'Editar / reprogramar'}
+          </button>
           ${canComplete ? `<button class="btn btn-sm btn-primary btn-complete-reminder" data-id="${r.id}">✓ Marcar como completada</button>` : ''}
           ${
             isPending
               ? `
-              <button class="btn btn-sm btn-secondary btn-edit-reminder" data-id="${r.id}" title="Editar">
-                ✏️ Editar
-              </button>
               <button class="btn btn-sm btn-danger btn-delete-reminder" data-id="${r.id}" title="Cancelar o eliminar">
                 🗑️ Cancelar
               </button>
@@ -750,6 +753,7 @@ class RTNoteApp {
     const scheduled_at = form.scheduled_at.value;
     const notify_30m_before = form.notify_30m_before ? form.notify_30m_before.checked : false;
     const notify_15m_before = form.notify_15m_before ? form.notify_15m_before.checked : false;
+    const recurring_monthly = Boolean(form.recurring_monthly?.checked);
 
     if (!title || !scheduled_at) {
       window.toast.show('El título y la fecha son obligatorios.', 'warning');
@@ -766,6 +770,7 @@ class RTNoteApp {
         scheduled_at,
         notify_30m_before,
         notify_15m_before,
+        recurring_monthly,
       });
       window.toast.show('¡Recordatorio programado con éxito!', 'success');
       form.reset();
@@ -808,6 +813,13 @@ class RTNoteApp {
       form.edit_scheduled_at.value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
     }
 
+    form.dataset.originalDate = form.edit_scheduled_at.value;
+    const historical = reminder.status !== 'pending';
+    form.dataset.historical = String(historical);
+    form.edit_recurring_monthly.checked = !historical && Boolean(reminder.recurring_monthly);
+    document.getElementById('edit-recurrence-help').textContent = historical
+      ? 'Si cambias la fecha, volverá a Pendientes. Puedes iniciar una nueva serie sin afectar otra ya programada.'
+      : 'Se conserva el día del mes. Si ese día no existe, se usa el último día.';
     modal.classList.remove('hidden');
   }
 
@@ -815,7 +827,14 @@ class RTNoteApp {
     const id = Number(form.dataset.id);
     const title = form.edit_title.value.trim();
     const description = form.edit_description.value.trim();
-    const scheduled_at = form.edit_scheduled_at.value;
+    const dateChanged = form.edit_scheduled_at.value !== form.dataset.originalDate;
+    const historical = form.dataset.historical === 'true';
+    const scheduled_at = dateChanged ? form.edit_scheduled_at.value : undefined;
+    const recurring_monthly = !historical || dateChanged ? Boolean(form.edit_recurring_monthly?.checked) : undefined;
+    if (historical && !dateChanged && form.edit_recurring_monthly?.checked) {
+      window.toast.show('Elige una nueva fecha para iniciar la repetición mensual.', 'warning');
+      return;
+    }
     const notify_30m_before = form.edit_notify_30m_before ? form.edit_notify_30m_before.checked : false;
     const notify_15m_before = form.edit_notify_15m_before ? form.edit_notify_15m_before.checked : false;
 
@@ -829,10 +848,16 @@ class RTNoteApp {
         scheduled_at,
         notify_30m_before,
         notify_15m_before,
+        recurring_monthly,
       });
-      window.toast.show('Recordatorio actualizado.', 'success');
+      const reopened = historical && dateChanged;
+      window.toast.show(reopened ? 'Reprogramada. Está en Pendientes.' : 'Recordatorio actualizado.', 'success');
       document.getElementById('modal-edit-reminder').classList.add('hidden');
-      await this.loadReminders();
+      if (reopened && this.activeTab !== 'upcoming') {
+        document.getElementById('tab-reminders-upcoming').click();
+      } else {
+        await this.loadReminders();
+      }
     } catch (err) {
       window.toast.show(err.message, 'error');
     } finally {

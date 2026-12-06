@@ -219,20 +219,21 @@ class ApiClient {
     return await this.request(`/reminders/${id}`, { method: 'GET' });
   }
 
-  async createReminder({ title, description, scheduled_at, notify_30m_before = false, notify_15m_before = false }) {
+  async createReminder({ title, description, scheduled_at, notify_30m_before = false, notify_15m_before = false, recurring_monthly = false }) {
     return await this.request('/reminders', {
       method: 'POST',
-      body: { title, description, scheduled_at, notify_30m_before, notify_15m_before }
+      body: { title, description, scheduled_at, notify_30m_before, notify_15m_before, recurring_monthly }
     });
   }
 
-  async updateReminder(id, { title, description, scheduled_at, notify_30m_before, notify_15m_before }) {
+  async updateReminder(id, { title, description, scheduled_at, notify_30m_before, notify_15m_before, recurring_monthly }) {
     const body = {};
     if (title !== undefined) body.title = title;
     if (description !== undefined) body.description = description;
     if (scheduled_at !== undefined) body.scheduled_at = scheduled_at;
     if (notify_30m_before !== undefined) body.notify_30m_before = notify_30m_before;
     if (notify_15m_before !== undefined) body.notify_15m_before = notify_15m_before;
+    if (recurring_monthly !== undefined) body.recurring_monthly = recurring_monthly;
 
     return await this.request(`/reminders/${id}`, {
       method: 'PUT',

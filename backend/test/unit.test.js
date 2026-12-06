@@ -11,7 +11,7 @@ process.env.APP_TIMEZONE = 'America/Tegucigalpa';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const jwt = require('jsonwebtoken');
-const { parseDateInput, formatDisplay, toLocalISO, getOffsetMinutes } = require('../src/utils/time');
+const { parseDateInput, formatDisplay, toLocalISO, getOffsetMinutes, nextMonthlyAt } = require('../src/utils/time');
 const {
   buildReminderMessage,
   buildPreReminderMessage,
@@ -63,6 +63,20 @@ test('formato de visualización DD/MM/YYYY hh:mm A en hora de Honduras', () => {
 
 test('toLocalISO incluye offset -06:00', () => {
   assert.equal(toLocalISO(new Date('2026-10-13T14:30:00Z')), '2026-10-13T08:30:00-06:00');
+});
+
+test('recurrencia mensual conserva día y hora tras febrero y al cambiar de año', () => {
+  const initial = parseDateInput('2026-12-30T18:45');
+  const next = (date, day = 30, after = date) => nextMonthlyAt(date, day, after);
+  const jan = next(initial);
+  const feb = next(jan);
+  assert.equal(toLocalISO(jan), '2027-01-30T18:45:00-06:00');
+  assert.equal(toLocalISO(feb), '2027-02-28T18:45:00-06:00');
+  assert.equal(toLocalISO(next(feb)), '2027-03-30T18:45:00-06:00');
+  const leap = parseDateInput('2028-01-31T07:00');
+  assert.equal(toLocalISO(next(leap, 31)), '2028-02-29T07:00:00-06:00');
+  assert.equal(toLocalISO(next(next(leap, 31), 31)), '2028-03-31T07:00:00-06:00');
+  assert.equal(toLocalISO(next(initial, 30, parseDateInput('2027-03-30T18:45'))), '2027-04-30T18:45:00-06:00');
 });
 
 test('mensaje de Telegram: iconos, hora de Honduras y HTML escapado', () => {

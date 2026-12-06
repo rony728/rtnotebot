@@ -101,6 +101,21 @@ const parseDateInput = (value) => {
   return zonedTimeToDate(year, month, day, hour, minute, second);
 };
 
+/** Próxima ocurrencia mensual futura, manteniendo día preferido y hora local. */
+const nextMonthlyAt = (scheduledAt, preferredDay, after = new Date()) => {
+  const scheduled = getZonedParts(scheduledAt);
+  const current = getZonedParts(after);
+  let monthNumber = Math.max(scheduled.year * 12 + scheduled.month, current.year * 12 + current.month - 1);
+  const occurrence = (n) => {
+    const year = Math.floor(n / 12);
+    const month = n % 12 + 1;
+    const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    return zonedTimeToDate(year, month, Math.min(preferredDay, lastDay), scheduled.hour, scheduled.minute, scheduled.second);
+  };
+  const candidate = occurrence(monthNumber);
+  return candidate > after ? candidate : occurrence(monthNumber + 1);
+};
+
 /** "DD/MM/YYYY hh:mm AM|PM" en la zona de negocio. */
 const formatDisplay = (date) => {
   if (!date) return null;
@@ -133,4 +148,6 @@ module.exports = {
   toLocalISO,
   getOffsetMinutes,
   zonedTimeToDate,
+  getZonedParts,
+  nextMonthlyAt,
 };

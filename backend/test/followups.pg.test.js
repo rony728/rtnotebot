@@ -40,12 +40,13 @@ test('ciclo horario, completar por la API y aislamiento de usuarios', {
   const server = await new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
-  const request = (path, { uid, method = 'GET', withHeader = true } = {}) => {
+  const request = (path, { uid, method = 'GET', withHeader = true, body } = {}) => {
     const origin = `http://127.0.0.1:${server.address().port}`;
     const headers = { Origin: origin };
     if (withHeader) headers['X-RTNote-Request'] = '1';
     if (uid) headers.Cookie = `rtnote_session=${signToken({ id: uid, username: 'testuser' })}`;
-    return fetch(origin + '/api/reminders' + path, { method, headers });
+    if (body) headers['Content-Type'] = 'application/json';
+    return fetch(origin + '/api/reminders' + path, { method, headers, body: body && JSON.stringify(body) });
   };
   try {
     assert.equal((await db.query('SELECT current_database() AS name')).rows[0].name, 'rtnote_test');
@@ -119,6 +120,57 @@ test('ciclo horario, completar por la API y aislamiento de usuarios', {
     assert.equal((await completing).status, 200);
     assert.equal((await tick).sent, 1);
     assert.equal((await row(race)).status, 'completed');
+    assert.equal((await scheduler.processDueReminders()).sent, 0);
+    assert.equal(messages.length, 5);
+
+    const year = new Date().getUTCFullYear() + 1;
+    const change = (item, body, uid = owner.id) => request(`/${item.id}`, { uid, body, method: 'PUT' });
+
+    // Un histórico se puede corregir sin reiniciarlo, o reactivar con nueva fecha.
+    let edit = await change(archived, { title: 'Histórico corregido' });
+    assert.equal(edit.status, 200);
+    assert.equal((await edit.json()).reminder.status, 'sent');
+    assert.equal((await change(first, { scheduled_at: '2020-01-01T09:00' })).status, 400);
+    assert.equal((await change(first, { scheduled_at: `${year}-12-20T09:00` }, other.id)).status, 404);
+    edit = await change(first, { scheduled_at: `${year}-12-20T09:00` });
+    assert.equal(edit.status, 200);
+    const reopened = (await edit.json()).reminder;
+    assert.equal(reopened.status, 'pending');
+    assert.equal(reopened.completed_at, null);
+    assert.equal(reopened.sent_at, null);
+    assert.equal(reopened.next_followup_at, null);
+
+    const monthlyBody = {
+      title: 'Pagar carro', scheduled_at: `${year}-12-30T19:30`,
+      recurring_monthly: true, notify_30m_before: true,
+    };
+    assert.equal((await request('', { uid: owner.id, method: 'POST', body: { ...monthlyBody, recurring_monthly: 'true' } })).status, 400);
+    const created = await request('', { uid: owner.id, method: 'POST', body: monthlyBody });
+    assert.equal(created.status, 201);
+    const december = (await created.json()).reminder;
+    assert.equal(december.monthly_day, 30);
+
+    // Dos clics/llamadas simultáneos solo crean una ocurrencia pendiente.
+    const both = await Promise.all([finish(december), finish(december)]);
+    assert.deepEqual(both.map(r => r.status), [200, 200]);
+    const completions = await Promise.all(both.map(r => r.json()));
+    assert.equal(completions.filter(r => r.next_reminder).length, 1);
+    const jan = completions.find(r => r.next_reminder).next_reminder;
+    assert.equal(jan.scheduled_at_local, `${year+1}-01-30T19:30:00-06:00`);
+    assert.equal(jan.notify_30m_before, true);
+    assert.equal((await row(december)).status, 'completed');
+
+    const feb = (await (await finish(jan)).json()).next_reminder;
+    const last = new Date(Date.UTC(year+1, 2, 0)).getUTCDate();
+    assert.equal(feb.scheduled_at_local, `${year+1}-02-${last}T19:30:00-06:00`);
+    const timeOnly = await change(feb, { scheduled_at: `${year+1}-02-${last}T16:00` });
+    assert.equal((await timeOnly.json()).reminder.monthly_day, 30);
+    const mar = (await (await finish(feb)).json()).next_reminder;
+    assert.equal(mar.scheduled_at_local, `${year+1}-03-30T16:00:00-06:00`);
+
+    const old = await change(december, { scheduled_at: `${year}-12-29T19:30` });
+    assert.equal((await old.json()).reminder.recurring_monthly, false);
+    assert.equal((await row(mar)).status, 'pending');
     assert.equal((await scheduler.processDueReminders()).sent, 0);
     assert.equal(messages.length, 5);
   } finally {

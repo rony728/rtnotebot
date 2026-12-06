@@ -171,7 +171,11 @@ Un aviso no completa una tarea. En la PWA, pulsa **Marcar como completada** para
 
 Después del primer aviso entregado (incluido un preaviso de 30 o 15 minutos), el bot avisa cada hora mientras la tarea siga pendiente. Los preavisos y el aviso de la hora programada conservan su horario. Si el servidor se desconecta, al volver no envía todos los avisos omitidos de golpe. Las tareas que ya figuraban como enviadas antes de la actualización no reanudan notificaciones.
 
-Para actualizar una base existente, aplica `backend/migrations/003_hourly_followups.sql` antes de publicar la nueva API; el esquema base ya incluye estos campos.
+Desde **Historial** puedes editar cualquier ficha. Al elegir una nueva fecha futura, la ficha vuelve a **Pendientes** y se reinicia su ciclo de avisos.
+
+Con **Repetir cada mes**, al completar la tarea su ocurrencia termina en Historial y se programa la próxima en Pendientes, a la misma hora de Honduras. Si el día elegido no existe (por ejemplo, el 30 de febrero), se usa el último día de ese mes y después se recupera el día original. Si completas tarde, se elige la siguiente fecha futura, sin generar avisos para meses omitidos. Reactivar una ficha histórica no cambia una ocurrencia ya programada de su serie.
+
+Para actualizar una base existente, aplica en orden `backend/migrations/003_hourly_followups.sql` y `backend/migrations/004_monthly_recurrence.sql` antes de publicar la nueva API; el esquema base ya incluye estos campos.
 
 ## 📱 Frontend PWA (GitHub Pages)
 
